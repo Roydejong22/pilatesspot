@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "data": "node scripts/prepare-data.mjs",
-    "map": "node scripts/build-map.mjs"
+    "map": "node scripts/build-map.mjs",
+    "icons": "node scripts/build-icons.mjs"
   },
   "dependencies": {
     "next": "16.5.3",
