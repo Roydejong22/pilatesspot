@@ -1,0 +1,60 @@
+@import "tailwindcss";
+
+@theme {
+  --color-paper: #fdf6f7;
+  --color-sand: #f9e8ec;
+  --color-line: #f1d6dd;
+  --color-ink: #2b1a21;
+  --color-muted: #7d6168;
+  --color-accent: #be3d6c;
+  --color-accent-dark: #9f2f57;
+  --color-star: #d4932a;
+  --font-sans: var(--font-jakarta), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-fraunces), ui-serif, Georgia, serif;
+}
+
+html {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  font-family: var(--font-sans);
+  font-weight: 500;
+  letter-spacing: 0.008em;
+}
+
+/* Display type: bold, with Fraunces' soft (rounded) letterforms. */
+.font-serif {
+  font-weight: 700;
+  font-variation-settings: "SOFT" 100;
+  letter-spacing: -0.01em;
+}
+
+.prose-nl p + p {
+  margin-top: 0.9rem;
+}
+
+a:focus-visible,
+button:focus-visible,
+summary:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* Keep the footer clear of the fixed mobile action bar on studio pages. */
+@media (max-width: 767px) {
+  body:has([data-action-bar]) footer {
+    padding-bottom: calc(80px + env(safe-area-inset-bottom));
+  }
+}
+
+/* Snappier taps on touch devices. */
+a,
+button,
+summary {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}

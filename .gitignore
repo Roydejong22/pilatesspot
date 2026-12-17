@@ -1,0 +1,17 @@
+# Raw scraper output (large, regenerable with scraper.py; contains 1.4 GB of original photos)
+/data/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Secrets / local config
+.env
+.env.*
+.claude/settings.local.json
+
+# OS
+.DS_Store
+Thumbs.db

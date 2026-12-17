@@ -1,0 +1,68 @@
+# Pilatesspot
+
+Directory of every pilates studio in the Netherlands, for [pilatesspot.nl](https://pilatesspot.nl).
+
+The project has two parts:
+
+- **`scraper.py`**: a Google Maps scraper (Playwright, no Google API) that collects the studios, their opening hours, photos, ratings and contact details, plus e-mail addresses from each studio's own website. Output goes to `data/`, which is not in git.
+- **`site/`**: the Next.js website built from that data. See [`site/README.md`](site/README.md).
+
+To update the site with fresh data: run the scraper, then `npm run data` and `npm run build` in `site/`.
+
+---
+
+## Scraper
+
+Scrapes Google Maps (with a real headless browser, not the Google API) for every Pilates studio in
+the Netherlands, then visits each studio's own website to find its e-mail address and social links.
+
+## Setup (once)
+
+```
+pip install -r requirements.txt
+python -m playwright install chromium
+```
+
+## Run
+
+```
+python scraper.py                       # full run (≈250 cities × 2 searches, takes a few hours)
+python scraper.py --download-images     # same, and also save the photos to data/images/<slug>/
+python scraper.py --cities Utrecht Delft --limit 10   # quick test
+python scraper.py --headful             # watch the browser
+```
+
+It is **resumable**: if it stops (crash, Ctrl+C, blocked), just run the same command again and it
+continues where it left off. Use `--reset` to start over.
+
+Run single steps with `--steps`, e.g. re-export only: `python scraper.py --steps export`.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--query` | `"pilates studio" "reformer pilates"` | search terms, each run per city |
+| `--cities` | all in `cities.py` | limit to some cities |
+| `--max-images` | 8 | photos per studio |
+| `--workers` | 3 | parallel browser tabs (higher = faster, more chance of being blocked) |
+| `--include-all` | off | also export non-Pilates and non-NL results (yoga studios, gyms, …) |
+
+## Output
+
+- `data/studios.json`: the main file for your directory site, one object per studio:
+  `slug, name, category, street, postcode, city, lat, lng, phone, email, all_emails, website,
+  booking_url, socials{instagram,facebook,...}, rating, review_count, description,
+  opening_hours{monday:["09:00-12:00","18:30-21:30"], ..., sunday:[]}, images[], status, google_maps_url`
+  (an empty list in `opening_hours` means closed that day)
+- `data/studios.csv`: the same data, flat, for Excel or Google Sheets (UTF-8)
+- `data/images/<slug>/1.jpg …`: downloaded photos (with `--download-images`)
+
+The export keeps only places whose name or category contains "pilates" or "reformer", that are
+located in NL and that are not permanently closed.
+
+## Notes
+
+- Google Maps doesn't publish e-mail addresses. E-mails come from each studio's own website
+  (home page plus its contact and about pages), so some studios won't have one.
+- The images are Google-hosted photo URLs. Check the image rights before you republish them
+  on your site, or use `--download-images` and replace them with the studios' own photos later.
+- If Google starts showing captchas, lower `--workers` to 1 and run again later.
+- Add towns to `cities.py` for more coverage.
