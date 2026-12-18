@@ -8,6 +8,8 @@ Pipeline (each step is resumable, progress is stored in ./data):
   3b. prices  - (opt-in) find the price list on each studio's website: trial class, single class,
                 class cards, memberships, private lessons. Falls back to a real browser for sites
                 that load their prices with JavaScript.
+  3c. classes - (opt-in) detect which classes each studio offers (reformer, mat, wall, barre, hot,
+                prenatal, private, ...), plus class length and max group size, from its website.
   4. export   - write data/studios.json + data/studios.csv (and optionally download images)
 
 Usage:
@@ -16,6 +18,7 @@ Usage:
   python scraper.py --download-images    # also save photos to data/images/
   python scraper.py --headful            # watch the browser work
   python scraper.py --steps prices export   # (re)scrape prices from the studio websites
+  python scraper.py --steps classes export  # detect class types (reformer, mat, barre, ...)
 """
 
 from __future__ import annotations
@@ -46,6 +49,7 @@ SEARCH_STATE = DATA / "search_done.json"     # cities already searched
 DETAILS_FILE = DATA / "details.jsonl"        # one JSON per place
 EMAILS_FILE = DATA / "emails.json"           # website -> {emails, socials}
 PRICES_FILE = DATA / "prices.json"           # website -> {price_pages, prices, summary}
+CLASSES_FILE = DATA / "classes.json"         # website -> {tags, class_minutes, max_group_size, ...}
 
 DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -836,6 +840,210 @@ def run_prices(threads: int, workers: int = 4, limit: int | None = None):
     log(f"PRICES: prices found on {found}/{len(cache)} websites")
 
 
+# --------------------------------------------------------------------------- 3c. classes
+
+# Class types and other facts, detected by keywords in the text of the studio's website.
+# (key, group, regex). Groups: type = kind of class, level, audience, format.
+CLASS_TAGS = [
+    ("reformer", "type", r"reformer"),
+    ("mat", "type", r"mat ?pilates|matwork|mat[- ]?(?:les|lessen|class|classes|training)\b|pilates op de mat|matlessen"),
+    ("wall", "type", r"wall ?(?:pilates|tower|unit)|tower ?(?:pilates|les|class)|pilates ?tower"),
+    ("chair", "type", r"wunda ?chair|(?:pilates|combo|stability) ?chair|chair ?(?:pilates|les|lessen|class)"),
+    ("cadillac", "type", r"cadillac|trapeze ?table"),
+    ("barre", "type", r"\bbarre\b"),
+    ("hot", "type", r"hot ?(?:pilates|reformer|mat|barre)|infrarood|infrared|heated (?:studio|room|class)"),
+    ("jumpboard", "type", r"jump ?board|cardio ?reformer|reformer ?cardio|jump ?(?:les|class)"),
+    ("power", "type", r"power ?pilates|pilates ?(?:sculpt|burn|hiit|fusion|power)|sculpt (?:les|class|reformer)|"
+                      r"reformer ?(?:sculpt|burn|hiit|strength)"),
+    ("classical", "type", r"klassieke pilates|classical pilates"),
+    ("clinical", "type", r"medische pilates|medical pilates|clinical pilates|klinische pilates|fysio ?pilates|"
+                         r"pilates (?:bij|voor) (?:rug|nek|klachten|blessures)|therapeutische pilates|pilates (?:en|&) fysio"),
+    ("stretch", "type", r"stretch ?(?:les|class|en mobility)|mobility ?(?:les|class)|mobiliteit ?(?:les|training)"),
+    ("yoga", "type", r"\byoga\b"),
+    ("online", "format", r"online (?:les|lessen|class|classes|pilates|training)|livestream|on[- ]demand"),
+    ("private", "format", r"priv[ée] ?(?:les|lessen|training|sessie|sessies)|private (?:session|class|lesson|training)|"
+                          r"personal training|1[- ]op[- ]1|one[- ]on[- ]one"),
+    ("duo", "format", r"duo ?(?:les|lessen|training|priv[ée]|session|private)"),
+    ("small_group", "format", r"kleine groep|small group|max(?:imaal|imum|\.)? ?\d{1,2} (?:personen|deelnemers|mensen|"
+                              r"people|participants|cursisten)"),
+    ("beginners", "level", r"beginner|starters?(?:cursus|les|programma)|introductie ?(?:les|cursus|programma)|"
+                           r"intro ?(?:les|class|cursus|course)|basis ?(?:les|cursus|pilates)|fundamentals"),
+    ("advanced", "level", r"gevorderd|advanced (?:les|class|level|reformer|pilates)|intermediate"),
+    ("prenatal", "audience", r"zwanger|prenata|pre[- ]natal|postnata|post[- ]natal|na de bevalling|mama ?(?:&|en) ?baby|"
+                             r"mom ?(?:&|and) ?baby"),
+    ("pelvic", "audience", r"bekkenbodem|pelvic floor"),
+    ("seniors", "audience", r"senioren|ouderen|(?:50|55|60|65) ?\+|plus ?pilates|senior (?:pilates|les|class)"),
+    ("men", "audience", r"pilates voor mannen|men'?s pilates|mannenles"),
+]
+CLASS_TAG_RE = [(k, g, re.compile(rx, re.I)) for k, g, rx in CLASS_TAGS]
+# Words that are often mentioned in passing need more hits before they count.
+CLASS_MIN_HITS = {"yoga": 3, "classical": 2, "barre": 2, "stretch": 2}
+NEGATION_RE = re.compile(r"\b(?:niet|geen|not|no|zonder|without)\b[^.!?]{0,40}$", re.I)
+CLASS_LINK_HINTS = ("les", "class", "aanbod", "rooster", "schedule", "pilates", "reformer", "barre", "mat",
+                    "wall", "tower", "zwanger", "prive", "privé", "private", "workshop", "over", "about",
+                    "programma", "diensten", "services", "methode", "training", "cursus")
+DURATION_RE = re.compile(r"\b(30|40|45|50|55|60|75|90)\s?(?:min\b|min\.|minuten|minutes|mins)", re.I)
+GROUP_RE = re.compile(r"max(?:imaal|imum|\.)?\s?(\d{1,2})\s?(?:personen|deelnemers|mensen|people|participants|"
+                      r"cursisten|plekken|spots)", re.I)
+
+
+def analyze_classes(texts: list[str]) -> dict:
+    counts: dict[str, int] = {}
+    durations: dict[int, int] = {}
+    groups: list[int] = []
+    for text in texts:
+        for key, _, rx in CLASS_TAG_RE:
+            # "niet aanbevolen tijdens de zwangerschap" is not a prenatal class
+            n = sum(1 for m in rx.finditer(text) if not NEGATION_RE.search(text[max(0, m.start() - 50):m.start()]))
+            if n:
+                counts[key] = counts.get(key, 0) + n
+        for m in DURATION_RE.findall(text):
+            durations[int(m)] = durations.get(int(m), 0) + 1
+        groups += [int(g) for g in GROUP_RE.findall(text) if 2 <= int(g) <= 20]
+    group_of = {k: g for k, g, _ in CLASS_TAGS}
+    tags = {g: [k for k, _, _ in CLASS_TAGS if group_of[k] == g and counts.get(k, 0) >= CLASS_MIN_HITS.get(k, 1)]
+            for g in ("type", "level", "audience", "format")}
+    return {
+        "tags": tags,
+        "counts": counts,
+        "class_minutes": max(durations, key=lambda d: (durations[d], d)) if durations else None,
+        "max_group_size": max(groups) if groups else None,
+    }
+
+
+def class_links(pairs, base_url: str) -> list[str]:
+    base_host = urlparse(base_url).netloc.replace("www.", "")
+    scored = {}
+    for href, text in pairs:
+        full = urljoin(base_url, href).split("#")[0].split("?")[0].rstrip("/")
+        if urlparse(full).netloc.replace("www.", "") != base_host or SKIP_PRICE_URL.search(full) \
+                or re.search(r"privacy|cookie|voorwaarden|terms|login|account|blog/|nieuws|news|vacature", full, re.I):
+            continue
+        blob = f"{urlparse(full).path} {re.sub(r'<[^>]+>', ' ', text)}".lower()
+        score = sum(h in blob for h in CLASS_LINK_HINTS)
+        score += 2 * any(h in blob for h in ("lessen", "lesvorm", "aanbod", "classes", "lesrooster"))
+        if score and full != base_url.rstrip("/"):
+            scored[full] = max(score, scored.get(full, 0))
+    return sorted(scored, key=lambda l: (-scored[l], len(l)))[:5]
+
+
+def crawl_classes(website: str) -> dict:
+    sess = requests.Session()
+    sess.headers.update({"User-Agent": UA, "Accept-Language": "nl,en;q=0.8"})
+
+    def fetch(url):
+        try:
+            r = sess.get(url, timeout=12, allow_redirects=True)
+            if r.ok and "text/html" in r.headers.get("content-type", ""):
+                return r.text, r.url
+        except Exception:
+            pass
+        return None, url
+
+    home, final = fetch(website)
+    if not home:
+        return {"pages": [], "text_chars": 0, **analyze_classes([])}
+    pages = [(final, home)]
+    pairs = re.findall(r'<a\b[^>]*href=["\']([^"\'#]+)["\'][^>]*>(.*?)</a>', home, re.I | re.S)
+    for link in class_links(pairs, final):
+        b, u = fetch(link)
+        if b:
+            pages.append((u, b))
+    texts = [" ".join(html_to_lines(b)) for _, b in pages]
+    return {"pages": [u for u, _ in pages], "text_chars": sum(map(len, texts)), **analyze_classes(texts)}
+
+
+async def crawl_classes_browser(ctx: BrowserContext, website: str) -> dict:
+    page = await ctx.new_page()
+    pages, texts = [], []
+    try:
+        async def visit(url):
+            await page.goto(url, timeout=25000, wait_until="domcontentloaded")
+            try:
+                await page.wait_for_load_state("networkidle", timeout=8000)
+            except Exception:
+                pass
+            pages.append(page.url)
+            texts.append(" ".join(html_to_lines(await page_html(page))))
+
+        await visit(website)
+        pairs = await page.eval_on_selector_all(
+            "a[href]", "as => as.map(a => [a.href, (a.innerText || '').slice(0, 80)])")
+        for link in class_links(pairs, page.url)[:4]:
+            try:
+                await visit(link)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    finally:
+        try:
+            await asyncio.wait_for(page.close(), 10)
+        except Exception:
+            pass
+    return {"pages": pages, "text_chars": sum(map(len, texts)), "method": "browser", **analyze_classes(texts)}
+
+
+async def run_classes_browser(sites: list[str], cache: dict, workers: int):
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(args=["--disable-blink-features=AutomationControlled"])
+        ctx = await browser.new_context(locale="nl-NL", user_agent=UA)
+        await ctx.route("**/*.{png,jpg,jpeg,gif,webp,avif,mp4,webm,woff,woff2}", lambda r: r.abort())
+        queue: asyncio.Queue = asyncio.Queue()
+        for s in sites:
+            queue.put_nowait(s)
+        done = 0
+
+        async def worker():
+            nonlocal done
+            while not queue.empty():
+                site = queue.get_nowait()
+                try:  # hard limit: some sites or widgets never finish loading
+                    res = await asyncio.wait_for(crawl_classes_browser(ctx, site), 120)
+                except Exception:
+                    res = {"pages": [], "text_chars": 0, "method": "browser-timeout", **analyze_classes([])}
+                if res["text_chars"] >= cache[site].get("text_chars", 0):
+                    cache[site] = res
+                else:
+                    cache[site]["method"] = "browser"
+                done += 1
+                log(f"  [browser {done}/{len(sites)}] {site} -> {', '.join(cache[site]['tags']['type']) or '-'}")
+                if done % 10 == 0:
+                    save_json(CLASSES_FILE, cache)
+
+        await asyncio.gather(*(worker() for _ in range(workers)))
+        await browser.close()
+
+
+def run_classes(threads: int, workers: int = 4, limit: int | None = None):
+    details = load_details()
+    cache = load_json(CLASSES_FILE, {})
+    all_sites = sorted({d["website"] for d in details.values() if d.get("website") and is_pilates(d)})
+    sites = [s for s in all_sites if s not in cache]
+    if limit:
+        sites = sites[:limit]
+    log(f"CLASSES: crawling {len(sites)} websites ({len(cache)} cached)")
+    with ThreadPoolExecutor(threads) as pool:
+        for i, (site, res) in enumerate(zip(sites, pool.map(crawl_classes, sites)), 1):
+            cache[site] = res
+            log(f"  [{i}/{len(sites)}] {site} -> {', '.join(res['tags']['type']) or '-'}")
+            if i % 10 == 0:
+                save_json(CLASSES_FILE, cache)
+    save_json(CLASSES_FILE, cache)
+
+    # Little text usually means the site is built with JavaScript: read it again in a real browser.
+    retry = [s for s in all_sites if s in cache and not cache[s].get("method")
+             and (cache[s]["text_chars"] < 1500 or not cache[s]["tags"]["type"])]
+    if limit:
+        retry = [s for s in retry if s in sites]
+    if retry:
+        log(f"CLASSES: {len(retry)} websites with little text, retrying them in a real browser")
+        asyncio.run(run_classes_browser(retry, cache, workers))
+        save_json(CLASSES_FILE, cache)
+    found = sum(1 for r in cache.values() if r["tags"]["type"])
+    log(f"CLASSES: class types found on {found}/{len(cache)} websites")
+
+
 # --------------------------------------------------------------------------- 4. export
 
 NL_BBOX = (50.70, 53.60, 3.30, 7.25)   # lat_min, lat_max, lng_min, lng_max
@@ -886,6 +1094,7 @@ def run_export(include_all: bool, dl_images: bool):
     details = load_details()
     emails = load_json(EMAILS_FILE, {})
     prices = load_json(PRICES_FILE, {})
+    classes = load_json(CLASSES_FILE, {})
     studios, slugs, seen = [], set(), set()
     # Best record first, so duplicates (same place found via two URL forms) are dropped.
     order = {k: i for i, k in enumerate(details)}
@@ -921,6 +1130,8 @@ def run_export(include_all: bool, dl_images: bool):
                                      "scraped_at")},
             "prices": {k: (prices.get(d.get("website") or "") or {}).get(k)
                        for k in ("summary", "prices", "price_pages")} if d.get("website") in prices else None,
+            "classes": {k: classes[d["website"]].get(k) for k in ("tags", "class_minutes", "max_group_size")}
+                       if d.get("website") in classes else None,
         })
     studios.sort(key=lambda s: ((s["city"] or "~").lower(), s["name"].lower()))
     if dl_images:
@@ -931,7 +1142,8 @@ def run_export(include_all: bool, dl_images: bool):
     cols = ["slug", "name", "category", "street", "postcode", "city", "address", "lat", "lng",
             "phone", "email", "all_emails", "website", "booking_url", "instagram", "facebook",
             "rating", "review_count", *[f"hours_{d}" for d in DAYS], *PRICE_COLS, "price_page",
-            "image_1", "images",
+            "class_types", "class_levels", "class_audience", "class_format", "class_minutes",
+            "max_group_size", "image_1", "images",
             "status", "google_maps_url", "id"]
     with (DATA / "studios.csv").open("w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
@@ -948,6 +1160,12 @@ def run_export(include_all: bool, dl_images: bool):
             for k in PRICE_COLS:
                 row[k] = (pr.get("summary") or {}).get(k)
             row["price_page"] = (pr.get("price_pages") or [None])[0]
+            cl = s.get("classes") or {}
+            for col, grp in (("class_types", "type"), ("class_levels", "level"),
+                             ("class_audience", "audience"), ("class_format", "format")):
+                row[col] = ", ".join((cl.get("tags") or {}).get(grp, []))
+            row["class_minutes"] = cl.get("class_minutes")
+            row["max_group_size"] = cl.get("max_group_size")
             row["image_1"] = (s["images"] or [None])[0]
             row["images"] = " | ".join(s["images"])
             w.writerow(row)
@@ -957,7 +1175,8 @@ def run_export(include_all: bool, dl_images: bool):
     log(f"EXPORT: {len(studios)} studios (of {len(details)} scraped) -> data/studios.json, data/studios.csv")
     log(f"        {with_email} with e-mail, {with_hours} with opening hours, "
         f"{sum(1 for s in studios if s['images'])} with images, "
-        f"{sum(1 for s in studios if (s.get('prices') or {}).get('prices'))} with prices")
+        f"{sum(1 for s in studios if (s.get('prices') or {}).get('prices'))} with prices, "
+        f"{sum(1 for s in studios if ((s.get('classes') or {}).get('tags') or {}).get('type'))} with class types")
 
 
 # --------------------------------------------------------------------------- main
@@ -979,8 +1198,9 @@ def main():
                     help="search terms, each is run per city")
     ap.add_argument("--cities", nargs="*", help="only these cities (default: all in cities.py)")
     ap.add_argument("--steps", nargs="*", default=["search", "details", "emails", "export"],
-                    choices=["search", "details", "emails", "prices", "export"],
-                    help="prices is opt-in: add it explicitly, e.g. --steps prices export")
+                    choices=["search", "details", "emails", "prices", "classes", "export"],
+                    help="prices and classes are opt-in: add them explicitly, "
+                         "e.g. --steps prices classes export")
     ap.add_argument("--max-per-city", type=int, default=120)
     ap.add_argument("--max-images", type=int, default=8, help="photos per studio (0 = only visible ones)")
     ap.add_argument("--workers", type=int, default=3, help="parallel browser tabs for details")
@@ -995,7 +1215,7 @@ def main():
 
     DATA.mkdir(exist_ok=True)
     if args.reset:
-        for f in (INDEX_FILE, SEARCH_STATE, DETAILS_FILE, EMAILS_FILE, PRICES_FILE):
+        for f in (INDEX_FILE, SEARCH_STATE, DETAILS_FILE, EMAILS_FILE, PRICES_FILE, CLASSES_FILE):
             f.unlink(missing_ok=True)
 
     if {"search", "details"} & set(args.steps):
@@ -1004,6 +1224,8 @@ def main():
         run_emails(args.threads)
     if "prices" in args.steps:
         run_prices(args.threads, args.workers, args.limit)
+    if "classes" in args.steps:
+        run_classes(args.threads, args.workers, args.limit)
     if "export" in args.steps:
         run_export(args.include_all, args.download_images)
 

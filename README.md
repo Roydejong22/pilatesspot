@@ -50,6 +50,19 @@ For every studio website it opens the home page and the pages that look like a p
 Sites that build their pages or booking widgets with JavaScript are retried in a real browser.
 Results are cached in `data/prices.json`; delete that file to scrape all prices again.
 
+### Classes
+
+```
+python scraper.py --steps classes export
+```
+
+Reads the studio website (home page plus pages about classes, the schedule and the offer) and
+detects which classes the studio gives: reformer, mat, wall/tower, chair, cadillac, barre, hot,
+jumpboard/cardio, power/sculpt, classical, medical, stretch and yoga. It also detects the levels
+(beginners, advanced), the audiences (pregnancy, pelvic floor, 55+, men), the formats (private, duo,
+small groups, online), the usual class length and the maximum group size. Results are cached in
+`data/classes.json`.
+
 | Option | Default | Meaning |
 |---|---|---|
 | `--query` | `"pilates studio" "reformer pilates"` | search terms, each run per city |
@@ -70,6 +83,8 @@ Results are cached in `data/prices.json`; delete that file to scrape all prices 
   (`trial_from`, `single_class_from`, `per_class_from`, `class_card_from`, `monthly_from`,
   `private_from`), the full list `prices[]` of `{label, amount, kind}` and the `price_pages`
   it was read from. The CSV has the summary columns plus `price_page`.
+- `classes` (after the classes step) holds `tags{type, level, audience, format}`, `class_minutes`
+  and `max_group_size`. The CSV has them as `class_*` columns.
 - `data/studios.csv`: the same data, flat, for Excel or Google Sheets (UTF-8)
 - `data/images/<slug>/1.jpg …`: downloaded photos (with `--download-images`)
 

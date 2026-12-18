@@ -8,6 +8,7 @@ import {
   fmtEuro, DAY_NL, dayRanges, fmtDayHours, fmtRating, hostname, hoursSummary, isReformer, listNames, pick,
   plural, studiosLabel,
 } from "./format";
+import { classTypeNames } from "./classes";
 import { DAYS, type City, type Studio } from "./types";
 
 export interface Faq {
@@ -69,6 +70,15 @@ export function studioFaq(s: Studio): Faq[] {
     if (sun !== undefined) {
       f.push({ q: `Is ${s.name} op zondag open?`, a: sun.length ? `Ja, op zondag is ${s.name} open (${fmtDayHours(sun)}).` : `Nee, op zondag is ${s.name} gesloten.` });
     }
+  }
+  if (s.classes?.types.length) {
+    const c = s.classes;
+    const extra = [
+      c.levels.includes("beginners") && "Er zijn ook lessen voor beginners.",
+      c.audience.includes("prenatal") && "Er zijn lessen voor zwangeren en jonge moeders.",
+      c.formats.includes("private") && "Je kunt ook privéles nemen.",
+    ].filter(Boolean).join(" ");
+    f.push({ q: `Welke pilateslessen geeft ${s.name}?`, a: `${s.name} geeft ${listNames(classTypeNames(c.types).map((n) => n.toLowerCase()))}.${extra ? ` ${extra}` : ""} Kijk voor het actuele lesrooster op de website van de studio.` });
   }
   if (s.prices) {
     const p = s.prices.summary;

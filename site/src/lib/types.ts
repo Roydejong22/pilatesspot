@@ -19,6 +19,23 @@ export interface StudioPrices {
   source: string | null;
 }
 
+export type ClassType =
+  | "reformer" | "mat" | "wall" | "chair" | "cadillac" | "barre" | "hot" | "jumpboard" | "power"
+  | "classical" | "clinical" | "stretch" | "yoga";
+export type ClassLevel = "beginners" | "advanced";
+export type ClassAudience = "prenatal" | "pelvic" | "seniors" | "men";
+export type ClassFormat = "private" | "duo" | "small_group" | "online";
+
+/** Detected from the text of the studio's website by scraper.py (--steps classes). */
+export interface StudioClasses {
+  types: ClassType[];
+  levels: ClassLevel[];
+  audience: ClassAudience[];
+  formats: ClassFormat[];
+  minutes: number | null;
+  maxGroupSize: number | null;
+}
+
 export interface Studio {
   id: string;
   slug: string;
@@ -41,6 +58,7 @@ export interface Studio {
   reviewCount: number | null;
   hours: Hours | null;
   prices: StudioPrices | null;
+  classes: StudioClasses | null;
   images: StudioImage[];
   temporarilyClosed: boolean;
   googleMapsUrl: string;

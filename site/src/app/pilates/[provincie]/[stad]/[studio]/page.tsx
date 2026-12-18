@@ -10,6 +10,7 @@ import { JsonLd } from "@/components/JsonLd";
 import { LinkCloud } from "@/components/LinkCloud";
 import { MapEmbed } from "@/components/MapEmbed";
 import { OpenNow } from "@/components/OpenNow";
+import { ClassList } from "@/components/ClassList";
 import { PriceList } from "@/components/PriceList";
 import { Rating } from "@/components/Rating";
 import { MobileActionBar } from "@/components/MobileActionBar";
@@ -149,6 +150,13 @@ export default async function StudioPage({ params }: Props) {
               </p>
             )}
           </section>
+
+          {s.classes && (
+            <section aria-labelledby="lessen">
+              <h2 id="lessen" className="font-serif text-2xl">Lessen bij {s.name}</h2>
+              <ClassList classes={s.classes} website={s.website} />
+            </section>
+          )}
 
           {s.prices && (
             <section aria-labelledby="prijzen">

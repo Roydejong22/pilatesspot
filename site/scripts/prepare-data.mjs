@@ -73,6 +73,29 @@ function cleanPrices(p) {
   return { summary, items, source: cleanUrl(p.price_pages?.[0]) };
 }
 
+
+// Class types detected on the studio's website by scraper.py (--steps classes).
+// Social media and directory pages are not the studio's own site; their text says little.
+const NOT_OWN_SITE = /(?:^|\.)(?:instagram|facebook|linktr|tiktok|nlmaphub|google)\.[a-z]+$/i;
+
+function cleanClasses(c, s) {
+  let host = "";
+  try { host = new URL(s.website ?? "").hostname; } catch {}
+  const tags = (!NOT_OWN_SITE.test(host) && c?.tags) || { type: [], level: [], audience: [], format: [] };
+  const types = [...(tags.type ?? [])];
+  // A studio with "reformer" in its Google name or category offers reformer classes.
+  if (/reformer/i.test(`${s.name} ${s.category ?? ""}`) && !types.includes("reformer")) types.unshift("reformer");
+  const out = {
+    types,
+    levels: tags.level ?? [],
+    audience: tags.audience ?? [],
+    formats: tags.format ?? [],
+    minutes: c?.class_minutes ?? null,
+    maxGroupSize: c?.max_group_size ?? null,
+  };
+  return types.length || out.levels.length || out.audience.length || out.formats.length ? out : null;
+}
+
 async function reverseGeocode(lat, lng) {
   const url = `https://api.pdok.nl/bzk/locatieserver/search/v3_1/reverse?lat=${lat}&lon=${lng}` +
     `&rows=1&type=adres&fl=provincienaam,gemeentenaam,woonplaatsnaam,postcode`;
@@ -255,6 +278,7 @@ async function main() {
       reviewCount: s.review_count ?? null,
       hours,
       prices: cleanPrices(s.prices),
+      classes: cleanClasses(s.classes, s),
       images,
       temporarilyClosed: s.status === "temporarily_closed",
       googleMapsUrl: s.google_maps_url,
