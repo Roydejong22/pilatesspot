@@ -5,7 +5,7 @@
  */
 import { byScore, nearbyCities, type ProvinceWithData } from "./data";
 import {
-  DAY_NL, dayRanges, fmtDayHours, fmtRating, hostname, hoursSummary, isReformer, listNames, pick,
+  fmtEuro, DAY_NL, dayRanges, fmtDayHours, fmtRating, hostname, hoursSummary, isReformer, listNames, pick,
   plural, studiosLabel,
 } from "./format";
 import { DAYS, type City, type Studio } from "./types";
@@ -68,6 +68,19 @@ export function studioFaq(s: Studio): Faq[] {
     const sun = s.hours.sunday;
     if (sun !== undefined) {
       f.push({ q: `Is ${s.name} op zondag open?`, a: sun.length ? `Ja, op zondag is ${s.name} open (${fmtDayHours(sun)}).` : `Nee, op zondag is ${s.name} gesloten.` });
+    }
+  }
+  if (s.prices) {
+    const p = s.prices.summary;
+    const parts = [
+      p.trial != null && `een proefles vanaf ${fmtEuro(p.trial)}`,
+      p.single != null && `een losse les vanaf ${fmtEuro(p.single)}`,
+      p.card != null && `een strippenkaart vanaf ${fmtEuro(p.card)}`,
+      p.monthly != null && `een abonnement vanaf ${fmtEuro(p.monthly)} per maand`,
+      p.private != null && `een privéles vanaf ${fmtEuro(p.private)}`,
+    ].filter(Boolean) as string[];
+    if (parts.length) {
+      f.push({ q: `Wat kost pilates bij ${s.name}?`, a: `Volgens de website van de studio betaal je bij ${s.name} ${listNames(parts)}. Prijzen kunnen veranderen; kijk voor de actuele tarieven op de website van ${s.name}.` });
     }
   }
   if (s.phone || s.email) {

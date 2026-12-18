@@ -81,3 +81,28 @@ export function pick<T>(seed: string, options: T[]): T {
   for (const ch of seed) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   return options[h % options.length];
 }
+
+/** "€ 25" or "€ 22,50" */
+export function fmtEuro(n: number): string {
+  return new Intl.NumberFormat("nl-NL", {
+    style: "currency", currency: "EUR", minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2,
+  }).format(n);
+}
+
+export const PRICE_SUMMARY = [
+  { key: "trial", label: "Proefles", unit: "" },
+  { key: "single", label: "Losse les", unit: "" },
+  { key: "perClass", label: "Per les met kaart of abonnement", unit: "" },
+  { key: "card", label: "Strippenkaart", unit: "" },
+  { key: "monthly", label: "Abonnement", unit: " p/m" },
+  { key: "private", label: "Privéles", unit: "" },
+] as const;
+
+export const PRICE_KIND_NL = {
+  trial: "Proefles en kennismaking",
+  single: "Losse lessen",
+  per_class: "Prijs per les",
+  card: "Strippenkaarten",
+  monthly: "Abonnementen",
+  private: "Privélessen",
+} as const;

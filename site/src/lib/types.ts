@@ -9,6 +9,16 @@ export interface StudioImage {
   h: number;
 }
 
+export type PriceKind = "trial" | "single" | "per_class" | "card" | "monthly" | "private";
+
+export interface StudioPrices {
+  /** Lowest amount found per kind, in euros. */
+  summary: Record<"trial" | "single" | "perClass" | "card" | "monthly" | "private", number | null>;
+  items: { label: string; amount: number; kind: PriceKind }[];
+  /** Page on the studio's website the prices were read from. */
+  source: string | null;
+}
+
 export interface Studio {
   id: string;
   slug: string;
@@ -30,6 +40,7 @@ export interface Studio {
   rating: number | null;
   reviewCount: number | null;
   hours: Hours | null;
+  prices: StudioPrices | null;
   images: StudioImage[];
   temporarilyClosed: boolean;
   googleMapsUrl: string;

@@ -5,6 +5,9 @@ Pipeline (each step is resumable, progress is stored in ./data):
   1. search   - search Google Maps per city, collect place URLs
   2. details  - open each place page, extract name/address/phone/website/hours/images/...
   3. emails   - crawl each studio's own website for e-mail addresses + social links
+  3b. prices  - (opt-in) find the price list on each studio's website: trial class, single class,
+                class cards, memberships, private lessons. Falls back to a real browser for sites
+                that load their prices with JavaScript.
   4. export   - write data/studios.json + data/studios.csv (and optionally download images)
 
 Usage:
@@ -12,6 +15,7 @@ Usage:
   python scraper.py --cities Utrecht Delft --limit 5   # quick test
   python scraper.py --download-images    # also save photos to data/images/
   python scraper.py --headful            # watch the browser work
+  python scraper.py --steps prices export   # (re)scrape prices from the studio websites
 """
 
 from __future__ import annotations
@@ -41,6 +45,7 @@ INDEX_FILE = DATA / "places_index.json"      # place_key -> {url, name, found_in
 SEARCH_STATE = DATA / "search_done.json"     # cities already searched
 DETAILS_FILE = DATA / "details.jsonl"        # one JSON per place
 EMAILS_FILE = DATA / "emails.json"           # website -> {emails, socials}
+PRICES_FILE = DATA / "prices.json"           # website -> {price_pages, prices, summary}
 
 DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -551,6 +556,286 @@ def run_emails(threads: int):
     save_json(EMAILS_FILE, cache)
 
 
+# --------------------------------------------------------------------------- 3b. prices
+
+# Words that mark a page (link text or URL) as likely to hold the price list.
+PRICE_LINK_HINTS = ("prijs", "prijzen", "tarief", "tarieven", "pricing", "prices", "price",
+                    "abonnement", "lidmaatschap", "membership", "strippenkaart", "rittenkaart",
+                    "lessenkaart", "pakket", "packages", "kosten", "rates", "aanbod", "proefles",
+                    "intro", "kennismak", "tickets", "passes", "credits")
+SKIP_PRICE_URL = re.compile(r"/(?:shop|winkel|product|producten|cart|winkelmand|webshop|cadeau|gift)", re.I)
+PRICE_RE = re.compile(
+    r"(?:€|&euro;|\bEUR\b)\s*(\d{1,4}(?:[.,]\d{1,2})?)(?:\s*,[-–])?"
+    r"|(\d{1,4}(?:,\d{2})?)\s*(?:€|euro\b|EUR\b)", re.I)
+PRICE_KINDS = [  # (kind, pattern) - first match wins, checked against the label
+    ("trial", re.compile(r"proef|trial|kennismak|intro|eerste les|first class|try ?out|welkom", re.I)),
+    ("private", re.compile(r"priv[ée]|private|personal|1[- ]?op[- ]?1|one[- ]?on[- ]?one|duo", re.I)),
+    ("monthly", re.compile(r"per maand|p\.?/?m\.?\b|/ ?(?:maand|mnd|month)|maandelijks|monthly|"
+                           r"abonnement|membership|lidmaatschap|onbeperkt|unlimited|per 4 weken", re.I)),
+    ("card", re.compile(r"\b(?:[2-9]|\d\d)\s*(?:x|keer)?\s*(?:[\w-]+\s+)?(?:lessen|classes|credits|ritten|"
+                        r"rides|beurten|strippen|sessies|sessions|trainingen)\b|strippenkaart|rittenkaart|"
+                        r"lessenkaart|knipkaart|class ?card|class ?pack|\d+[- ]?(?:rit|les)kaart", re.I)),
+    ("single", re.compile(r"losse (?:\w+ ?)?(?:les|training|class)|single|drop[- ]?in|^1\s*x?\s*(?:\w+ )?"
+                          r"(?:les|class|credit)\b|one class|enkele les", re.I)),
+    ("per_class", re.compile(r"per (?:les|class|training|sessie)|/ ?(?:les|class|each)\b|p\.?/?les|"
+                             r"per stuk|^each", re.I)),
+]
+# The unit right after a price ("/each", "per les", "per jaar") says more than the package name.
+UNIT_KINDS = [("per_class", PRICE_KINDS[-1][1]),
+              ("monthly", re.compile(r"maand|mnd|month|4 weken|28 days|p\.?/?m\b", re.I)),
+              ("yearly", re.compile(r"jaar|year", re.I))]
+UNIT_LABEL = re.compile(r"^(?:per |/|p\.?/|each|in total|totaal|incl|excl)|^[\W\d]*$", re.I)
+KIND_RANGE = {"trial": (5, 120), "single": (8, 60), "per_class": (5, 60), "card": (20, 1500),
+              "monthly": (20, 600), "private": (25, 400)}
+BLOCK_TAGS = re.compile(r"<\s*(?:br|/p|/div|/li|/h[1-6]|/tr|/td|/th|/section|/article|/button|/a)\b[^>]*>", re.I)
+NOT_PRICE_CONTEXT = re.compile(r"cadeaubon|gift ?card|verzend|shipping|btw-nummer|kvk|boete|"
+                               r"annuler|no[- ]?show|inschrijfgeld|registration fee|borg|deposit", re.I)
+
+
+def html_to_lines(body: str) -> list[str]:
+    body = re.sub(r"<(script|style|noscript|svg|head)\b.*?</\1\s*>", " ", body, flags=re.I | re.S)
+    body = re.sub(r"<!--.*?-->", " ", body, flags=re.S)
+    body = BLOCK_TAGS.sub("\n", body)
+    body = html.unescape(re.sub(r"<[^>]+>", " ", body))
+    lines = []
+    for line in body.split("\n"):
+        line = re.sub(r"\s+", " ", line).strip()
+        if line:
+            lines.append(line)
+    return lines
+
+
+def unspace(text: str) -> str:
+    """'T r i a l C l a s s' (letter-spaced headings) -> 'TrialClass'."""
+    return text.replace(" ", "") if re.fullmatch(r"(?:\S ){3,}\S", text) else text
+
+
+def parse_amount(raw: str) -> float | None:
+    try:
+        val = float(raw.replace(".", "").replace(",", ".") if "," in raw else raw)
+    except ValueError:
+        return None
+    return val if 5 <= val <= 600 else None
+
+
+def extract_prices(body: str) -> list[dict]:
+    """Find euro amounts and give each one a short label from its own line or the lines above."""
+    lines = html_to_lines(body)
+    out, seen = [], set()
+    for i, line in enumerate(lines):
+        for m in PRICE_RE.finditer(line):
+            amount = parse_amount(m.group(1) or m.group(2))
+            if amount is None:
+                continue
+            own = PRICE_RE.sub(" ", line)
+            own = re.sub(r"\s+", " ", re.sub(r"(?i)\b(?:vanaf|nu|slechts|voor|only|from)\b|[|:·•\-–]+$", " ", own)).strip(" :-–|·•")
+            own = unspace(own)
+            label = own if len(own) >= 3 and not UNIT_LABEL.search(own) else ""
+            unit = own if own and UNIT_LABEL.search(own) and len(own) <= 40 else ""
+            j = i - 1
+            while not label and j >= max(0, i - 3):  # pricing cards: the title sits above
+                cand = unspace(lines[j])
+                if not PRICE_RE.search(cand) and 2 < len(cand) <= 80 and not UNIT_LABEL.search(cand):
+                    label = cand
+                j -= 1
+            if not label or len(label) > 140 or NOT_PRICE_CONTEXT.search(label):
+                continue
+            full = f"{label} {unit}".strip()
+            context = " ".join(lines[max(0, i - 2): i + 2])
+            kind = next((k for k, rx in UNIT_KINDS if unit and rx.search(unit)), "other")
+            for text in ((label, full, context) if kind == "other" else ()):  # most specific text first
+                kind = next((k for k, rx in PRICE_KINDS if rx.search(text)), "other")
+                if kind != "other":
+                    break
+            lo, hi = KIND_RANGE.get(kind, (5, 600))
+            if not lo <= amount <= hi:
+                kind = "other"
+            label = full
+            key = (label.lower(), amount)
+            if key not in seen:
+                seen.add(key)
+                out.append({"label": label[:120], "amount": amount, "kind": kind})
+    return out
+
+
+def summarize_prices(prices: list[dict]) -> dict:
+    def lowest(kind):
+        vals = [p["amount"] for p in prices if p["kind"] == kind]
+        return min(vals) if vals else None
+    return {
+        "trial_from": lowest("trial"),
+        "single_class_from": lowest("single"),
+        "per_class_from": lowest("per_class"),
+        "class_card_from": lowest("card"),
+        "monthly_from": lowest("monthly"),
+        "private_from": lowest("private"),
+    }
+
+
+def crawl_prices(website: str) -> dict:
+    sess = requests.Session()
+    sess.headers.update({"User-Agent": UA, "Accept-Language": "nl,en;q=0.8"})
+    base_host = urlparse(website).netloc.replace("www.", "")
+
+    def fetch(url):
+        try:
+            r = sess.get(url, timeout=12, allow_redirects=True)
+            if r.ok and "text/html" in r.headers.get("content-type", ""):
+                return r.text, r.url
+        except Exception:
+            pass
+        return None, url
+
+    home, final = fetch(website)
+    result = {"price_pages": [], "prices": [], "summary": summarize_prices([])}
+    if not home:
+        return result
+    scored = {}
+    for href, text in re.findall(r'<a\b[^>]*href=["\']([^"\'#]+)["\'][^>]*>(.*?)</a>', home, re.I | re.S):
+        full = urljoin(final, href).split("?")[0].rstrip("/")
+        host = urlparse(full).netloc.replace("www.", "")
+        if host != base_host or not full.startswith("http") or SKIP_PRICE_URL.search(full):
+            continue
+        blob = f"{urlparse(full).path} {re.sub(r'<[^>]+>', ' ', text)}".lower()
+        score = sum(h in blob for h in PRICE_LINK_HINTS)
+        score += 3 * any(h in blob for h in ("prijs", "prijzen", "tarie", "pricing", "prices"))
+        if score:
+            scored[full] = max(score, scored.get(full, 0))
+    pages = [(final, home)]
+    for link in sorted(scored, key=lambda l: (-scored[l], len(l)))[:4]:
+        b, u = fetch(link)
+        if b:
+            pages.append((u, b))
+    for url, body in pages:
+        merge_prices(result, url, extract_prices(body))
+    return result
+
+
+def merge_prices(result: dict, url: str, found: list[dict]):
+    if not found:
+        return
+    if url not in result["price_pages"]:
+        result["price_pages"].append(url)
+    have = {(q["label"].lower(), q["amount"]) for q in result["prices"]}
+    for p in found:
+        if (p["label"].lower(), p["amount"]) not in have and len(result["prices"]) < 40:
+            have.add((p["label"].lower(), p["amount"]))
+            result["prices"].append(p)
+    result["summary"] = summarize_prices(result["prices"])
+
+
+async def page_html(page: Page) -> str:
+    """The page plus any embedded booking widgets (iframes)."""
+    parts = [await page.content()]
+    for frame in page.frames[1:6]:
+        try:
+            parts.append(await asyncio.wait_for(frame.content(), 5))
+        except Exception:
+            pass
+    return "\n".join(parts)
+
+
+async def crawl_prices_browser(ctx: BrowserContext, website: str) -> dict:
+    """Fallback for sites that build their pages (or price widgets) with JavaScript."""
+    result = {"price_pages": [], "prices": [], "summary": summarize_prices([]), "method": "browser"}
+    page = await ctx.new_page()
+    try:
+        async def visit(url):
+            await page.goto(url, timeout=25000, wait_until="domcontentloaded")
+            try:
+                await page.wait_for_load_state("networkidle", timeout=8000)
+            except Exception:
+                pass
+            await page.wait_for_timeout(800)
+            merge_prices(result, page.url, extract_prices(await page_html(page)))
+
+        await visit(website)
+        base_host = urlparse(page.url).netloc.replace("www.", "")
+        links = await page.eval_on_selector_all(
+            "a[href]", "as => as.map(a => [a.href, (a.innerText || '').slice(0, 80)])")
+        scored = {}
+        for href, text in links:
+            full = href.split("#")[0].split("?")[0].rstrip("/")
+            if urlparse(full).netloc.replace("www.", "") != base_host or SKIP_PRICE_URL.search(full):
+                continue
+            blob = f"{urlparse(full).path} {text}".lower()
+            score = sum(h in blob for h in PRICE_LINK_HINTS)
+            score += 3 * any(h in blob for h in ("prijs", "prijzen", "tarie", "pricing", "prices"))
+            if score and full != page.url.rstrip("/"):
+                scored[full] = max(score, scored.get(full, 0))
+        for link in sorted(scored, key=lambda l: (-scored[l], len(l)))[:3]:
+            try:
+                await visit(link)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    finally:
+        try:
+            await asyncio.wait_for(page.close(), 10)
+        except Exception:
+            pass
+    return result
+
+
+async def run_prices_browser(sites: list[str], cache: dict, workers: int):
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(args=["--disable-blink-features=AutomationControlled"])
+        ctx = await browser.new_context(locale="nl-NL", user_agent=UA)
+        await ctx.route("**/*.{png,jpg,jpeg,gif,webp,avif,mp4,webm,woff,woff2}", lambda r: r.abort())
+        queue: asyncio.Queue = asyncio.Queue()
+        for s in sites:
+            queue.put_nowait(s)
+        done = 0
+
+        async def worker():
+            nonlocal done
+            while not queue.empty():
+                site = queue.get_nowait()
+                try:  # hard limit: some sites or widgets never finish loading
+                    res = await asyncio.wait_for(crawl_prices_browser(ctx, site), 120)
+                except Exception:
+                    res = {"price_pages": [], "prices": [], "summary": summarize_prices([]),
+                           "method": "browser-timeout"}
+                cache[site] = res
+                done += 1
+                short = ", ".join(f"{k.rsplit('_', 1)[0]} €{v:g}" for k, v in res["summary"].items() if v) or "-"
+                log(f"  [browser {done}/{len(sites)}] {site} -> {short}")
+                if done % 10 == 0:
+                    save_json(PRICES_FILE, cache)
+
+        await asyncio.gather(*(worker() for _ in range(workers)))
+        await browser.close()
+
+
+def run_prices(threads: int, workers: int = 4, limit: int | None = None):
+    details = load_details()
+    cache = load_json(PRICES_FILE, {})
+    all_sites = sorted({d["website"] for d in details.values() if d.get("website") and is_pilates(d)})
+    sites = [s for s in all_sites if s not in cache]
+    if limit:
+        sites = sites[:limit]
+    log(f"PRICES: crawling {len(sites)} websites ({len(cache)} cached)")
+    with ThreadPoolExecutor(threads) as pool:
+        for i, (site, res) in enumerate(zip(sites, pool.map(crawl_prices, sites)), 1):
+            cache[site] = res
+            short = ", ".join(f"{k.rsplit('_', 1)[0]} €{v:g}" for k, v in res["summary"].items() if v) or "-"
+            log(f"  [{i}/{len(sites)}] {site} -> {short}")
+            if i % 10 == 0:
+                save_json(PRICES_FILE, cache)
+    save_json(PRICES_FILE, cache)
+
+    retry = [s for s in all_sites if s in cache and not cache[s]["prices"] and not cache[s].get("method")]
+    if limit:
+        retry = [s for s in retry if s in sites]
+    if retry:
+        log(f"PRICES: {len(retry)} websites without prices, retrying them in a real browser")
+        asyncio.run(run_prices_browser(retry, cache, workers))
+        save_json(PRICES_FILE, cache)
+    found = sum(1 for r in cache.values() if r["prices"])
+    log(f"PRICES: prices found on {found}/{len(cache)} websites")
+
+
 # --------------------------------------------------------------------------- 4. export
 
 NL_BBOX = (50.70, 53.60, 3.30, 7.25)   # lat_min, lat_max, lng_min, lng_max
@@ -593,9 +878,14 @@ def download_images(studios: list[dict]):
         log(f"  images {s['slug']}: {len(local)}")
 
 
+PRICE_COLS = ["trial_from", "single_class_from", "per_class_from", "class_card_from",
+              "monthly_from", "private_from"]
+
+
 def run_export(include_all: bool, dl_images: bool):
     details = load_details()
     emails = load_json(EMAILS_FILE, {})
+    prices = load_json(PRICES_FILE, {})
     studios, slugs, seen = [], set(), set()
     # Best record first, so duplicates (same place found via two URL forms) are dropped.
     order = {k: i for i, k in enumerate(details)}
@@ -629,6 +919,8 @@ def run_export(include_all: bool, dl_images: bool):
             **{k: d.get(k) for k in ("rating", "review_count", "description", "opening_hours",
                                      "opening_hours_raw", "images", "status", "google_maps_url",
                                      "scraped_at")},
+            "prices": {k: (prices.get(d.get("website") or "") or {}).get(k)
+                       for k in ("summary", "prices", "price_pages")} if d.get("website") in prices else None,
         })
     studios.sort(key=lambda s: ((s["city"] or "~").lower(), s["name"].lower()))
     if dl_images:
@@ -638,7 +930,8 @@ def run_export(include_all: bool, dl_images: bool):
 
     cols = ["slug", "name", "category", "street", "postcode", "city", "address", "lat", "lng",
             "phone", "email", "all_emails", "website", "booking_url", "instagram", "facebook",
-            "rating", "review_count", *[f"hours_{d}" for d in DAYS], "image_1", "images",
+            "rating", "review_count", *[f"hours_{d}" for d in DAYS], *PRICE_COLS, "price_page",
+            "image_1", "images",
             "status", "google_maps_url", "id"]
     with (DATA / "studios.csv").open("w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
@@ -651,6 +944,10 @@ def run_export(include_all: bool, dl_images: bool):
             oh = s["opening_hours"] or {}
             for d in DAYS:
                 row[f"hours_{d}"] = ("closed" if d in oh and not oh[d] else ", ".join(oh.get(d, [])))
+            pr = s.get("prices") or {}
+            for k in PRICE_COLS:
+                row[k] = (pr.get("summary") or {}).get(k)
+            row["price_page"] = (pr.get("price_pages") or [None])[0]
             row["image_1"] = (s["images"] or [None])[0]
             row["images"] = " | ".join(s["images"])
             w.writerow(row)
@@ -659,7 +956,8 @@ def run_export(include_all: bool, dl_images: bool):
     with_hours = sum(1 for s in studios if s["opening_hours"])
     log(f"EXPORT: {len(studios)} studios (of {len(details)} scraped) -> data/studios.json, data/studios.csv")
     log(f"        {with_email} with e-mail, {with_hours} with opening hours, "
-        f"{sum(1 for s in studios if s['images'])} with images")
+        f"{sum(1 for s in studios if s['images'])} with images, "
+        f"{sum(1 for s in studios if (s.get('prices') or {}).get('prices'))} with prices")
 
 
 # --------------------------------------------------------------------------- main
@@ -681,7 +979,8 @@ def main():
                     help="search terms, each is run per city")
     ap.add_argument("--cities", nargs="*", help="only these cities (default: all in cities.py)")
     ap.add_argument("--steps", nargs="*", default=["search", "details", "emails", "export"],
-                    choices=["search", "details", "emails", "export"])
+                    choices=["search", "details", "emails", "prices", "export"],
+                    help="prices is opt-in: add it explicitly, e.g. --steps prices export")
     ap.add_argument("--max-per-city", type=int, default=120)
     ap.add_argument("--max-images", type=int, default=8, help="photos per studio (0 = only visible ones)")
     ap.add_argument("--workers", type=int, default=3, help="parallel browser tabs for details")
@@ -696,13 +995,15 @@ def main():
 
     DATA.mkdir(exist_ok=True)
     if args.reset:
-        for f in (INDEX_FILE, SEARCH_STATE, DETAILS_FILE, EMAILS_FILE):
+        for f in (INDEX_FILE, SEARCH_STATE, DETAILS_FILE, EMAILS_FILE, PRICES_FILE):
             f.unlink(missing_ok=True)
 
     if {"search", "details"} & set(args.steps):
         asyncio.run(main_async(args))
     if "emails" in args.steps:
         run_emails(args.threads)
+    if "prices" in args.steps:
+        run_prices(args.threads, args.workers, args.limit)
     if "export" in args.steps:
         run_export(args.include_all, args.download_images)
 

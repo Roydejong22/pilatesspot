@@ -43,6 +43,36 @@ const slugify = (s) =>
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+
+// Prices read from the studio's own website by scraper.py (--steps prices). Keep only the
+// amounts the scraper could classify; "other"/"yearly" lines are too ambiguous to publish.
+const PRICE_KINDS = ["trial", "single", "per_class", "card", "monthly", "private"];
+function cleanPrices(p) {
+  if (!p?.summary) return null;
+  const m = p.summary;
+  const summary = {
+    trial: m.trial_from ?? null,
+    single: m.single_class_from ?? null,
+    perClass: m.per_class_from ?? null,
+    card: m.class_card_from ?? null,
+    monthly: m.monthly_from ?? null,
+    private: m.private_from ?? null,
+  };
+  // A class card always costs more than one class; a lower "card" amount is a per-class price.
+  const minCard = Math.max(30, (summary.single ?? 0) * 1.5);
+  const items0 = (p.prices ?? []).filter((x) => PRICE_KINDS.includes(x.kind) && !(x.kind === "card" && x.amount < minCard));
+  const cards = items0.filter((x) => x.kind === "card").map((x) => x.amount);
+  summary.card = cards.length ? Math.min(...cards) : null;
+  if (!Object.values(summary).some((v) => v != null)) return null;
+  const seen = new Set();
+  const items = items0
+    .map((x) => ({ label: x.label.replace(/\s+/g, " ").replace(/[.\s]+$/, "").trim(), amount: x.amount, kind: x.kind }))
+    .filter((x) => x.label.length >= 3 && !seen.has(`${x.label.toLowerCase()}|${x.amount}`) && seen.add(`${x.label.toLowerCase()}|${x.amount}`))
+    .sort((x, y) => PRICE_KINDS.indexOf(x.kind) - PRICE_KINDS.indexOf(y.kind) || x.amount - y.amount)
+    .slice(0, 16);
+  return { summary, items, source: cleanUrl(p.price_pages?.[0]) };
+}
+
 async function reverseGeocode(lat, lng) {
   const url = `https://api.pdok.nl/bzk/locatieserver/search/v3_1/reverse?lat=${lat}&lon=${lng}` +
     `&rows=1&type=adres&fl=provincienaam,gemeentenaam,woonplaatsnaam,postcode`;
@@ -224,6 +254,7 @@ async function main() {
       rating: s.rating ?? null,
       reviewCount: s.review_count ?? null,
       hours,
+      prices: cleanPrices(s.prices),
       images,
       temporarilyClosed: s.status === "temporarily_closed",
       googleMapsUrl: s.google_maps_url,

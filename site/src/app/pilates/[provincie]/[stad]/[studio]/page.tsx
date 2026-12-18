@@ -10,6 +10,7 @@ import { JsonLd } from "@/components/JsonLd";
 import { LinkCloud } from "@/components/LinkCloud";
 import { MapEmbed } from "@/components/MapEmbed";
 import { OpenNow } from "@/components/OpenNow";
+import { PriceList } from "@/components/PriceList";
 import { Rating } from "@/components/Rating";
 import { MobileActionBar } from "@/components/MobileActionBar";
 import { StudioCard, StudioGrid } from "@/components/StudioCard";
@@ -17,7 +18,7 @@ import { studioFaq, studioIntro } from "@/lib/content";
 import {
   cityUrl, getCity, getProvince, getStudio, nearbyCities, nearbyStudios, provinceUrl, studios, studioUrl,
 } from "@/lib/data";
-import { fmtRating, hostname, intlPhone, isReformer, telHref } from "@/lib/format";
+import { fmtEuro, fmtRating, hostname, intlPhone, isReformer, telHref } from "@/lib/format";
 import { absoluteUrl } from "@/lib/site";
 import { DAYS, type Studio } from "@/lib/types";
 
@@ -44,13 +45,20 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const rating = s.rating && s.reviewCount ? ` ★ ${fmtRating(s.rating)} (${s.reviewCount} reviews).` : "";
   return {
     title: `${s.name} – pilates in ${s.city} | Openingstijden & contact`,
-    description: `${s.name}, ${isReformer(s) ? "reformer pilatesstudio" : "pilatesstudio"} in ${s.city}.${rating} Bekijk adres, openingstijden, telefoon, e-mail en foto's.`.slice(0, 300),
+    description: `${s.name}, ${isReformer(s) ? "reformer pilatesstudio" : "pilatesstudio"} in ${s.city}.${rating} ${priceHint(s)} Bekijk adres, openingstijden, telefoon, e-mail en foto's.`.slice(0, 300),
     alternates: { canonical: studioUrl(s) },
     openGraph: {
       title: `${s.name} – pilates in ${s.city}`,
       images: s.images[0] ? [{ url: s.images[0].src, width: s.images[0].w, height: s.images[0].h }] : undefined,
     },
   };
+}
+
+function priceHint(s: Studio) {
+  const p = s.prices?.summary;
+  if (!p) return "";
+  const from = p.single ?? p.trial ?? p.perClass;
+  return from ? ` Les vanaf ${fmtEuro(from)}.` : "";
 }
 
 function ContactRow({ icon, label, children }: { icon: IconName; label: string; children: React.ReactNode }) {
@@ -141,6 +149,13 @@ export default async function StudioPage({ params }: Props) {
               </p>
             )}
           </section>
+
+          {s.prices && (
+            <section aria-labelledby="prijzen">
+              <h2 id="prijzen" className="font-serif text-2xl">Prijzen</h2>
+              <PriceList prices={s.prices} name={s.name} website={s.website} />
+            </section>
+          )}
 
           {s.hours && (
             <section aria-labelledby="tijden">

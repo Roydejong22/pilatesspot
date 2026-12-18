@@ -37,6 +37,19 @@ continues where it left off. Use `--reset` to start over.
 
 Run single steps with `--steps`, e.g. re-export only: `python scraper.py --steps export`.
 
+### Prices
+
+Prices are an extra step that is not part of the default run. To scrape them and update the export:
+
+```
+python scraper.py --steps prices export
+```
+
+For every studio website it opens the home page and the pages that look like a price list
+(prijzen, tarieven, abonnementen, strippenkaart, …) and reads the euro amounts with their labels.
+Sites that build their pages or booking widgets with JavaScript are retried in a real browser.
+Results are cached in `data/prices.json`; delete that file to scrape all prices again.
+
 | Option | Default | Meaning |
 |---|---|---|
 | `--query` | `"pilates studio" "reformer pilates"` | search terms, each run per city |
@@ -50,8 +63,13 @@ Run single steps with `--steps`, e.g. re-export only: `python scraper.py --steps
 - `data/studios.json`: the main file for your directory site, one object per studio:
   `slug, name, category, street, postcode, city, lat, lng, phone, email, all_emails, website,
   booking_url, socials{instagram,facebook,...}, rating, review_count, description,
-  opening_hours{monday:["09:00-12:00","18:30-21:30"], ..., sunday:[]}, images[], status, google_maps_url`
+  opening_hours{monday:["09:00-12:00","18:30-21:30"], ..., sunday:[]}, images[], status, google_maps_url,
+  prices`
   (an empty list in `opening_hours` means closed that day)
+- `prices` (after the prices step) holds `summary` with the lowest price per kind
+  (`trial_from`, `single_class_from`, `per_class_from`, `class_card_from`, `monthly_from`,
+  `private_from`), the full list `prices[]` of `{label, amount, kind}` and the `price_pages`
+  it was read from. The CSV has the summary columns plus `price_page`.
 - `data/studios.csv`: the same data, flat, for Excel or Google Sheets (UTF-8)
 - `data/images/<slug>/1.jpg …`: downloaded photos (with `--download-images`)
 
@@ -64,5 +82,8 @@ located in NL and that are not permanently closed.
   (home page plus its contact and about pages), so some studios won't have one.
 - The images are Google-hosted photo URLs. Check the image rights before you republish them
   on your site, or use `--download-images` and replace them with the studios' own photos later.
+- Prices are read automatically from text on the studios' websites, so check them before you
+  publish them. Labels can be off for unusual layouts, and prices may be out of date or exclude
+  offers that only appear after logging in to a booking system.
 - If Google starts showing captchas, lower `--workers` to 1 and run again later.
 - Add towns to `cities.py` for more coverage.
