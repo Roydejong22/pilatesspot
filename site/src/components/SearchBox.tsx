@@ -47,7 +47,7 @@ export function SearchBox({ large = false, onNavigate }: { large?: boolean; onNa
         aria-expanded={open && results.length > 0}
         aria-controls={`${id}-list`}
         autoComplete="off"
-        placeholder="Zoek op stad of studio, bijv. Utrecht"
+        placeholder="Zoek een stad of studio"
         value={query}
         onFocus={() => { loadIndex(); if (results.length) setOpen(true); }}
         onBlur={() => { blurTimer.current = setTimeout(() => setOpen(false), 150); }}

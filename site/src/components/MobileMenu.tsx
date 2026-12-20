@@ -7,6 +7,7 @@ import { SearchBox } from "./SearchBox";
 const LINKS = [
   { href: "/pilates", label: "Provincies" },
   { href: "/steden", label: "Alle steden" },
+  { href: "/gids", label: "Gidsen" },
   { href: "/studio-aanmelden", label: "Studio aanmelden" },
 ];
 

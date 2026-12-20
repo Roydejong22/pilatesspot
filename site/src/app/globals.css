@@ -1,13 +1,16 @@
 @import "tailwindcss";
 
 @theme {
-  --color-paper: #fdf6f7;
-  --color-sand: #f9e8ec;
-  --color-line: #f1d6dd;
-  --color-ink: #2b1a21;
-  --color-muted: #7d6168;
-  --color-accent: #be3d6c;
-  --color-accent-dark: #9f2f57;
+  /* Blush ramp: the walls of a boutique reformer studio. */
+  --color-paper: #fdf1f5;
+  --color-sand: #fbe4ec;
+  --color-blush: #f9d9e5;
+  --color-line: #f1cfdb;
+  --color-ink: #2a1520;
+  --color-muted: #74525f;
+  /* Raspberry pink: white text on it reaches 5.3:1. */
+  --color-accent: #c92a62;
+  --color-accent-dark: #a81f50;
   --color-star: #d4932a;
   --font-sans: var(--font-jakarta), ui-sans-serif, system-ui, sans-serif;
   --font-serif: var(--font-fraunces), ui-serif, Georgia, serif;
@@ -57,4 +60,19 @@ button,
 summary {
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
+}
+
+/* Blush band behind the top of every page (the home hero paints its own). */
+main {
+  position: relative;
+  isolation: isolate;
+}
+main::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 16rem;
+  z-index: -1;
+  background: linear-gradient(var(--color-blush), var(--color-paper));
+  pointer-events: none;
 }

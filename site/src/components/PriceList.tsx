@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { fmtEuro, hostname, PRICE_KIND_NL, PRICE_SUMMARY } from "@/lib/format";
 import type { PriceKind, StudioPrices } from "@/lib/types";
 
@@ -54,7 +55,8 @@ export function PriceList({ prices, name, website }: { prices: StudioPrices; nam
             {hostname(source)}
           </a>
         ) : "de website van de studio"}
-        . Prijzen kunnen gewijzigd zijn; controleer ze bij {name} voordat je boekt.
+        . Prijzen kunnen gewijzigd zijn; controleer ze bij {name} voordat je boekt.{" "}
+        <Link href="/gids/wat-kost-pilates" className="underline hover:text-accent">Vergelijk met andere studio&apos;s</Link>.
       </p>
     </div>
   );

@@ -14,6 +14,7 @@ export function Header() {
           <ul className="flex gap-6 text-sm">
             <li><Link href="/pilates" className="py-2 hover:text-accent">Provincies</Link></li>
             <li><Link href="/steden" className="py-2 hover:text-accent">Alle steden</Link></li>
+            <li><Link href="/gids" className="py-2 hover:text-accent">Gidsen</Link></li>
             <li><Link href="/studio-aanmelden" className="py-2 hover:text-accent">Studio aanmelden</Link></li>
           </ul>
         </nav>
